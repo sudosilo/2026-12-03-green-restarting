@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#000000">
 <title>Restarting</title>
 <style>
-/* GREEN PHONE EDIT: v2, Windows style restart screen with a hidden music reactive mode */
+/* GREEN PHONE EDIT: v3, Windows style restart screen with a hidden music reactive mode */
 html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:default;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 body.fs{cursor:none}
 .wrap{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(14px,2.4vmin,28px)}
@@ -64,7 +64,7 @@ paint();
 // GREEN PHONE EDIT: audio input and beat detection
 let ac=null,an=null,buf=null,srcNode=null,stream=null,audioEl=null,started=false;
 const stop=()=>{try{srcNode&&srcNode.disconnect()}catch(e){}if(stream)stream.getTracks().forEach(t=>t.stop());if(audioEl){audioEl.pause();audioEl=null}srcNode=null;stream=null;started=false};
-const ctx=()=>{if(!ac){ac=new(window.AudioContext||window.webkitAudioContext)();an=ac.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=.55;buf=new Uint8Array(an.frequencyBinCount)}if(ac.state==='suspended')ac.resume();};
+const ctx=()=>{if(!ac){ac=new(window.AudioContext||window.webkitAudioContext)();an=ac.createAnalyser();an.fftSize=1024;an.smoothingTimeConstant=.2;buf=new Uint8Array(an.frequencyBinCount)}if(ac.state==='suspended')ac.resume();};
 const start=async kind=>{
 stop();ctx();
 try{
@@ -80,7 +80,7 @@ started=true;st.textContent='Listening.';
 }catch(e){st.textContent='Audio was blocked or not available.'}
 };
 $('file').addEventListener('change',e=>{
-const f=e.target.files[0];if(!f)return;stop();ctx();
+const f=e.target.files[0];if(!f)return;stop();ctx();cfg.on=true;$('onx').checked=true;save();
 audioEl=new Audio(URL.createObjectURL(f));audioEl.loop=true;
 srcNode=ac.createMediaElementSource(audioEl);srcNode.connect(an);an.connect(ac.destination);
 audioEl.play().then(()=>{started=true;st.textContent='Playing '+f.name}).catch(()=>{st.textContent='Could not play that file.'});
@@ -117,40 +117,61 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')menu.classList.remov
 const size=()=>{fx.width=Math.ceil(innerWidth/3);fx.height=Math.ceil(innerHeight/3)};
 size();addEventListener('resize',size);
 
-// GREEN PHONE EDIT: animation loop, the wheel is always driven here
-let ang=0,last=performance.now(),avg=.15,kick=0,lastBeat=0,flipUntil=0,glitchUntil=0,energy=0,dirty=false;
+// GREEN PHONE EDIT: v3 beat engine, spectral flux onsets with tempo lock
+let ang=0,last=performance.now(),kick=0,lastBeat=0,flipUntil=0,glitchUntil=0,dirty=false;
+let prev=null,hist=[],iois=[],beatN=0,level=0,beatMs=0;
+const mean=a=>a.reduce((x,y)=>x+y,0)/a.length;
+const detect=t=>{
+an.getByteFrequencyData(buf);
+if(!prev)prev=new Float32Array(16);
+let flux=0,lv=0;
+for(let i=1;i<16;i++){const v=buf[i]/255;const w=i<6?1.6:1;const d=v-prev[i];if(d>0)flux+=d*w;lv+=v;prev[i]=v}
+level=level*.8+(lv/15)*.2;
+hist.push(flux);if(hist.length>45)hist.shift();
+if(hist.length<20)return;
+const m=mean(hist),sd=Math.sqrt(mean(hist.map(x=>(x-m)*(x-m))));
+const k=.6+(cfg.sens-1.1)*1.5;
+if(flux>m+k*sd&&flux>.12&&t-lastBeat>230){
+const gap=t-lastBeat;lastBeat=t;
+if(gap<1500){iois.push(gap);if(iois.length>10)iois.shift()}
+if(iois.length>=4){const s=[...iois].sort((x,y)=>x-y);beatMs=s[s.length>>1]}
+beatN++;
+const strong=(flux-m)/(sd||1);
+kick=Math.min(1,.65+strong*.12);
+if(beatN%4===0)flipUntil=t+(beatMs?beatMs*.5:220);
+if(beatN%8===0||strong>3.2)glitchUntil=t+80+Math.random()*50;
+}
+};
 const frame=t=>{
 const dt=Math.min(.05,(t-last)/1000);last=t;
 let speed=180,dir=1;
-if(cfg.on&&started&&an){
-an.getByteFrequencyData(buf);
-let b=0;for(let i=1;i<=4;i++)b+=buf[i];b/=4*255;
-energy=b;avg=avg*.96+b*.04;
-if(b>avg*cfg.sens&&b>.22&&t-lastBeat>190){
-lastBeat=t;kick=1;
-if(Math.random()<.22)flipUntil=t+240+Math.random()*160;
-if(Math.random()<.35)glitchUntil=t+70+Math.random()*60;
+const live=cfg.on&&started&&an;
+if(live){
+detect(t);
+const bpmSpeed=beatMs?360/(beatMs/1000):180;
+speed=Math.max(120,Math.min(540,bpmSpeed))*(1+kick*1.6);
 }
-speed=180*(1+energy*.7+kick*1.3);
-}
-kick*=Math.exp(-dt*9);
+kick*=Math.exp(-dt*7);
 if(t<flipUntil)dir=-1;
 ang=(ang+dir*speed*dt)%360;
-let jx=0,jy=0;
-if(t<glitchUntil){jx=(Math.random()*2-1)|0;jy=(Math.random()*2-1)|0}
-ring.style.transform='rotate('+ang.toFixed(2)+'deg)';
-if(kick>.03){
 const k=kick;
-arc.style.strokeWidth=(2.6+k*1.2).toFixed(2);
-txt.style.textShadow=(k*1.4).toFixed(2)+'px 0 0 rgba(255,40,70,'+(k*.75).toFixed(2)+'),'+(-k*1.4).toFixed(2)+'px 0 0 rgba(0,220,255,'+(k*.75).toFixed(2)+'),0 0 '+(k*.9).toFixed(2)+'px #fff';
-}else if(arc.style.strokeWidth){arc.style.strokeWidth='';txt.style.textShadow=''}
+const sc=live?1+k*.1:1;
+ring.style.transform='rotate('+ang.toFixed(2)+'deg) scale('+sc.toFixed(3)+')';
+if(k>.03){
+arc.style.strokeWidth=(2.6+k*2).toFixed(2);
+const o=(k*2.2).toFixed(2),al=(k*.85).toFixed(2);
+txt.style.textShadow=o+'px 0 0 rgba(255,40,70,'+al+'),-'+o+'px 0 0 rgba(0,220,255,'+al+'),0 0 '+(k*6).toFixed(1)+'px rgba(255,255,255,'+(k*.5).toFixed(2)+')';
+txt.style.webkitTextStroke=(k*.9).toFixed(2)+'px #fff';
+}else if(arc.style.strokeWidth){arc.style.strokeWidth='';txt.style.textShadow='';txt.style.webkitTextStroke=''}
+let jx=0,jy=0;
+if(t<glitchUntil){jx=Math.round(Math.random()*4-2);jy=Math.round(Math.random()*2-1)}
 wrap.style.transform=(jx||jy)?'translate('+jx+'px,'+jy+'px)':'';
 if(t<glitchUntil){
 cx.clearRect(0,0,fx.width,fx.height);
-const n=6+(Math.random()*10|0);
+const n=10+(Math.random()*14|0);
 for(let i=0;i<n;i++){
-cx.fillStyle='rgba(255,255,255,'+(.04+Math.random()*.14).toFixed(2)+')';
-cx.fillRect(Math.random()*fx.width,Math.random()*fx.height,8+Math.random()*fx.width*.4,1+(Math.random()*2|0));
+cx.fillStyle='rgba(255,255,255,'+(.05+Math.random()*.2).toFixed(2)+')';
+cx.fillRect(Math.random()*fx.width,Math.random()*fx.height,8+Math.random()*fx.width*.5,1+(Math.random()*2|0));
 }
 dirty=true;
 }else if(dirty){cx.clearRect(0,0,fx.width,fx.height);dirty=false}
